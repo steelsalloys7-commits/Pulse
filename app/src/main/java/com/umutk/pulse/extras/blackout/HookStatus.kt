@@ -6,6 +6,11 @@ import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /** What the LSPosed module did inside one app, counted while it runs and sent to BlackOut so the app page can show it. */
@@ -57,9 +62,36 @@ class HookReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         if (i.action != Reporter.ACTION) return
         val pkg = i.getStringExtra("pkg")?.takeIf { it.length < 200 && it.all { ch -> ch.isLetterOrDigit() || ch == '.' || ch == '_' } } ?: return
-        val v = listOf(System.currentTimeMillis(), i.getIntExtra("keys", -1), i.getBooleanExtra("fd", false), i.getBooleanExtra("smart", false), i.getBooleanExtra("pages", false),
-            i.getIntExtra("forced", 0), i.getIntExtra("fills", 0), i.getIntExtra("texts", 0), i.getIntExtra("greys", 0), i.getIntExtra("sdk", 0), i.getStringExtra("api") ?: "?").joinToString("|")
-        c.getSharedPreferences("hookstatus", Context.MODE_PRIVATE).edit().putString(pkg, v).apply()
+        val report = listOf(
+            System.currentTimeMillis(), i.getIntExtra("keys", -1), i.getBooleanExtra("fd", false),
+            i.getBooleanExtra("smart", false), i.getBooleanExtra("pages", false), i.getIntExtra("forced", 0),
+            i.getIntExtra("fills", 0), i.getIntExtra("texts", 0), i.getIntExtra("greys", 0),
+            i.getIntExtra("sdk", 0), i.getStringExtra("api") ?: "?",
+        )
+        val pending = goAsync()
+        try {
+            writes.execute {
+                try {
+                    c.applicationContext.getSharedPreferences("hookstatus", Context.MODE_PRIVATE)
+                        .edit().putString(pkg, report.joinToString("|")).apply()
+                } catch (e: RuntimeException) {
+                    Log.e("PulseHookStatus", "Could not persist hook status", e)
+                } finally {
+                    pending.finish()
+                }
+            }
+        } catch (e: RejectedExecutionException) {
+            pending.finish()
+            Log.w("PulseHookStatus", "Dropped hook status update because the receiver queue is full")
+        }
+    }
+
+    private companion object {
+        val writes = ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(64),
+            { task -> Thread(task, "PulseHookStatus").apply { isDaemon = true } },
+            ThreadPoolExecutor.AbortPolicy(),
+        )
     }
 }
 
@@ -68,8 +100,15 @@ class HookReport(val at: Long, val keys: Int, val fd: Boolean, val smart: Boolea
     companion object {
         fun read(c: Context, pkg: String): HookReport? {
             val p = (c.getSharedPreferences("hookstatus", Context.MODE_PRIVATE).getString(pkg, null) ?: return null).split('|')
-            if (p.size < 10) return null
-            return HookReport(p[0].toLong(), p[1].toInt(), p[2].toBoolean(), p[3].toBoolean(), p[4].toBoolean(), p[5].toInt(), p[6].toInt(), p[7].toInt(), p[8].toInt(), p[9].toInt(), p.getOrElse(10) { "?" })
+            if (p.size < 11) return null
+            val at = p[0].toLongOrNull() ?: return null
+            val keys = p[1].toIntOrNull() ?: return null
+            val forced = p[5].toIntOrNull() ?: return null
+            val fills = p[6].toIntOrNull() ?: return null
+            val texts = p[7].toIntOrNull() ?: return null
+            val greys = p[8].toIntOrNull() ?: return null
+            val sdk = p[9].toIntOrNull() ?: return null
+            return HookReport(at, keys, p[2].toBoolean(), p[3].toBoolean(), p[4].toBoolean(), forced, fills, texts, greys, sdk, p[10])
         }
 
         /** The most recent report from any app, or null if none has come in. */

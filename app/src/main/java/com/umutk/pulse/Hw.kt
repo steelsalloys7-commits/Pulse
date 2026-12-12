@@ -362,6 +362,10 @@ object Hw {
         listOf(system(ctx), battery(ctx), memory(ctx), storage(ctx), display(ctx), network(ctx), thermal(ctx), camera(ctx), media()).flatten().forEach { s ->
             sb.append("\n== ${s.title}\n"); s.rows.forEach { (k, v) -> sb.append("$k: $v\n") }
         }
+        com.umutk.pulse.features.recentAnrSections(ctx).forEach { s ->
+            sb.append("\n== ${s.title} ==\n")
+            s.rows.forEach { (k, v) -> sb.append("$k: $v\n") }
+        }
         return sb.toString()
     }
 }

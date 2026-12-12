@@ -299,7 +299,7 @@ fun ReportSettings() {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     PCard {
-        Text("Share everything (system, battery, memory, storage, display, network, thermal, camera, codecs) as one text.", color = T.text, fontSize = 14.sp)
+        Text("Includes recent ANR stack traces when available. Nothing is uploaded; the report is shared or copied only when you choose.", color = T.text, fontSize = 14.sp)
         PButton(if (busy) "Preparing…" else "Share report") {
             if (!busy) { busy = true; scope.launch {
                 val txt = withContext(Dispatchers.IO) { Hw.report(ctx) }

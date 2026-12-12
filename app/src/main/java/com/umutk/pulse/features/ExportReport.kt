@@ -3,6 +3,9 @@ package com.umutk.pulse.features
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
+import android.os.Build
 import android.provider.MediaStore
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.Button
@@ -19,6 +22,7 @@ import com.umutk.pulse.Hw
 import com.umutk.pulse.Section
 import java.io.File
 import java.io.IOException
+import java.io.ByteArrayOutputStream
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
@@ -28,8 +32,42 @@ import kotlinx.coroutines.withContext
 // Each section is isolated so one failing probe does not drop the whole report.
 private fun part(f: () -> List<Section>): List<Section> = runCatching(f).getOrElse { emptyList() }
 
+private const val MAX_ANR_TRACE_BYTES = 64 * 1024
+
+internal fun recentAnrSections(context: Context): List<Section> {
+    if (Build.VERSION.SDK_INT < 30) return listOf(Section("Recent ANR stack traces", listOf("Availability" to "Requires Android 11 or later")))
+    return try {
+        val manager = context.getSystemService(ActivityManager::class.java)
+            ?: return listOf(Section("Recent ANR stack traces", listOf("Availability" to "Activity manager unavailable")))
+        val anrs = manager.getHistoricalProcessExitReasons(context.packageName, 0, 10)
+            .filter { it.reason == ApplicationExitInfo.REASON_ANR }
+            .take(3)
+        if (anrs.isEmpty()) return listOf(Section("Recent ANR stack traces", listOf("Status" to "No recent ANR traces recorded")))
+        listOf(Section("Recent ANR stack traces", anrs.mapIndexed { index, exit ->
+            val trace = exit.traceInputStream?.use { input ->
+                val output = ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while (output.size() <= MAX_ANR_TRACE_BYTES) {
+                    val count = input.read(buffer, 0, minOf(buffer.size, MAX_ANR_TRACE_BYTES + 1 - output.size()))
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                }
+                val bytes = output.toByteArray()
+                String(bytes.copyOf(minOf(bytes.size, MAX_ANR_TRACE_BYTES)), Charsets.UTF_8).trim().let {
+                    if (bytes.size > MAX_ANR_TRACE_BYTES) "$it\n[trace truncated at $MAX_ANR_TRACE_BYTES bytes]" else it
+                }
+            }?.takeIf { it.isNotBlank() } ?: "Stack trace unavailable"
+            "ANR ${index + 1} · ${exit.timestamp}" to
+                "Process: ${exit.processName}\nReason: ${exit.description ?: "ANR"}\n$trace"
+        }))
+    } catch (e: Exception) {
+        listOf(Section("Recent ANR stack traces", listOf("Error" to "Could not read ANR history (${e.javaClass.simpleName})")))
+    }
+}
+
 suspend fun buildReport(context: Context): String = withContext(Dispatchers.IO) {
     val sections = mutableListOf<Section>()
+    sections += recentAnrSections(context)
     sections += part { Hw.storage(context) }
     sections += part { Hw.memory(context) }
     sections += part { Hw.battery(context) }
