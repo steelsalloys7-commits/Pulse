@@ -1,0 +1,3 @@
+[submodule "integrations/L-EEG-Personal"]
+	path = integrations/L-EEG-Personal
+	url = https://github.com/steelsalloys7-commits/L-EEG-Personal.git
